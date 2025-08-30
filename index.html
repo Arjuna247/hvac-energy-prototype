@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>IoT HVAC Energy Prototype</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.3.0/dist/chart.umd.min.js"></script>
+  <style>
+    body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:18px;background:#f6f8fb;color:#0f1724;}
+    h1{font-size:1.4rem;margin-bottom:6px}
+    .row{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;}
+    .card{background:white;padding:12px;border-radius:10px;box-shadow:0 6px 18px rgba(10,20,40,0.06);flex:1;min-width:320px;}
+    label{display:block;font-size:0.85rem;margin-top:8px}
+    input[type=range]{width:100%}
+    .small{font-size:0.85rem;color:#374151}
+    #recs{margin-top:8px}
+    button{padding:8px 12px;border-radius:8px;border:0;background:#0b5fff;color:white;cursor:pointer}
+    .metric{font-weight:700;font-size:1.6rem}
+    .muted{color:#6b7280}
+  </style>
+</head>
+<body>
+  <h1>Prototype: Simulated IoT → Energy prediction → Recommendations</h1>
+  <div class="row">
+    <div class="card" style="max-width:420px;">
+      <div class="small">Sensors (slide to change simulated live input)</div>
+
+      <label>Indoor Temp (°C) <span id="tempVal">24</span></label>
+      <input id="temp" type="range" min="18" max="30" value="24" step="0.1">
+
+      <label>HVAC Setpoint (°C) <span id="setpointVal">22</span></label>
+      <input id="setpoint" type="range" min="18" max="26" value="22" step="0.1">
+
+      <label>Humidity (%) <span id="humVal">45</span></label>
+      <input id="hum" type="range" min="20" max="80" value="45">
+
+      <label>Occupancy (people) <span id="occVal">6</span></label>
+      <input id="occ" type="range" min="0" max="50" value="6">
+
+      <label>Equipment load (kW) <span id="equipVal">1.2</span></label>
+      <input id="equip" type="range" min="0" max="5" value="1.2" step="0.1">
+
+      <label>Lights on?</label>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="toggleLights">Toggle lights</button>
+        <div id="lightsState" class="muted">OFF</div>
+      </div>
+
+      <div style="margin-top:12px;">
+        <button id="pauseBtn">Pause ↻</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <div class="small">Current prediction</div>
+          <div class="metric" id="predVal">— kW</div>
+          <div class="muted">Instantaneous estimated power (kW)</div>
+        </div>
+        <div style="width:420px">
+          <canvas id="chart" height="140"></canvas>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <div class="small">Recommendations</div>
+        <ul id="recs"></ul>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ---------- Quick model: energy estimate (kW) ----------
+const params = { base: 0.6, alpha: 0.18, beta: 0.012, gamma: 0.32, lightsUsage: 0.08 };
+const temp = document.getElementById('temp'), setpoint = document.getElementById('setpoint'),
+      hum = document.getElementById('hum'), occ = document.getElementById('occ'),
+      equip = document.getElementById('equip');
+const tempVal = document.getElementById('tempVal'), setpointVal = document.getElementById('setpointVal'),
+      humVal = document.getElementById('humVal'), occVal = document.getElementById('occVal'),
+      equipVal = document.getElementById('equipVal');
+const predVal = document.getElementById('predVal');
+const recsUL = document.getElementById('recs');
+let lightsOn = false;
+const lightsState = document.getElementById('lightsState');
+
+document.getElementById('toggleLights').addEventListener('click', ()=>{
+  lightsOn = !lightsOn; lightsState.textContent = lightsOn ? 'ON' : 'OFF';
+});
+document.getElementById('pauseBtn').addEventListener('click', togglePause);
+document.getElementById('resetBtn').addEventListener('click', resetChart);
+
+[temp,tempVal,setpoint,setpointVal,hum,humVal,occ,occVal,equip,equipVal]
+.forEach((el,i)=>{
+  if(el.tagName === 'INPUT') el.addEventListener('input', updateLabels);
+});
+function updateLabels(){ tempVal.textContent = temp.value; setpointVal.textContent = setpoint.value;
+  humVal.textContent = hum.value; occVal.textContent = occ.value; equipVal.textContent = equip.value; }
+
+const ctx = document.getElementById('chart').getContext('2d');
+const chartData = { labels: [], datasets: [{ label: 'Predicted power (kW)', data: [], tension:0.3, borderWidth:2 }] };
+const chart = new Chart(ctx, { type:'line', data: chartData, options:{ animation:false, responsive:true, scales:{ x:{display:false}, y:{beginAtZero:true} } } });
+
+let paused = false;
+function togglePause(){ paused = !paused; document.getElementById('pauseBtn').textContent = paused ? 'Resume ▶' : 'Pause ↻'; }
+function resetChart(){ chart.data.labels = []; chart.data.datasets[0].data = []; chart.update(); }
+
+function estimateEnergy(iTemp, iSetpoint, iOcc, iEquip, iLights){
+  const noise = (Math.random()-0.5)*0.04;
+  const e = params.base
+    + params.alpha * Math.abs(iTemp - iSetpoint)
+    + params.beta * iOcc
+    + params.gamma * iEquip
+    + (iLights ? params.lightsUsage : 0)
+    + noise;
+  return Math.max(0.05, +(e).toFixed(3));
+}
+
+function generateRecommendations(state){
+  const recs = [];
+  const diff = Math.abs(state.temp - state.setpoint);
+  if(state.occupancy === 0 && state.lights) recs.push('No occupancy → switch OFF lights or auto-off after 2 min.');
+  if(diff > 2) recs.push(`Large temp offset (${diff}°C) → raise/lower setpoint by 1–2°C or improve insulation.`);
+  if(state.equipment > 3.0) recs.push('High equipment load → stagger heavy equipment or schedule during off-peak.');
+  if(state.predicted > 2.2) recs.push('High predicted power >2.2 kW — consider raising setpoint 1°C, reduce lighting, and check HVAC filters.');
+  if(state.humidity > 65) recs.push('High humidity → use ventilation or dehumidifier settings efficiently (or adjust setpoint).');
+  if(recs.length===0) recs.push('Usage model looks normal — maintain current settings and monitor.');
+  return recs;
+}
+
+function step(){
+  if(paused) { requestAnimationFrame(step); return; }
+
+  const s = {
+    temp: parseFloat(temp.value),
+    setpoint: parseFloat(setpoint.value),
+    hum: parseInt(hum.value),
+    occupancy: parseInt(occ.value),
+    equipment: parseFloat(equip.value),
+    lights: lightsOn
+  };
+  const predicted = estimateEnergy(s.temp, s.setpoint, s.occupancy, s.equipment, s.lights);
+
+  predVal.textContent = predicted.toFixed(3) + ' kW';
+  if(chart.data.labels.length > 60){ chart.data.labels.shift(); chart.data.datasets[0].data.shift(); }
+  chart.data.labels.push(new Date().toLocaleTimeString());
+  chart.data.datasets[0].data.push(predicted);
+  chart.update();
+
+  recsUL.innerHTML = '';
+  const recs = generateRecommendations({ temp:s.temp, setpoint:s.setpoint, occupancy:s.occupancy, equipment:s.equipment, lights:s.lights, predicted });
+  recs.forEach(r=>{ const li=document.createElement('li'); li.textContent = r; recsUL.appendChild(li); });
+
+  setTimeout(()=>requestAnimationFrame(step), 1000);
+}
+updateLabels();
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
